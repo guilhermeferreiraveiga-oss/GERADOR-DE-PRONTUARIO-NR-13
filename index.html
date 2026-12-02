@@ -1,3 +1,245 @@
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gerador de Prontuário NR-13 — V33</title><style>body{font:16px system-ui;background:#f3f6fa;color:#172b45;margin:0}header{background:#12345a;color:white;padding:20px}main{max-width:950px;margin:auto;padding:18px}.panel{background:white;border-radius:12px;padding:20px;margin:14px 0;box-shadow:0 2px 10px #1232}input,select,textarea,button{font:inherit;padding:10px;box-sizing:border-box;max-width:100%}input,select,textarea{width:100%;border:1px solid #aeb9c6;border-radius:6px}label{display:block;margin:12px 0}button{background:#145a86;color:white;border:0;border-radius:7px;margin:4px;cursor:pointer}button:disabled{opacity:.5}.muted{color:#536477}.warn{background:#fff3d6;padding:12px;border-radius:8px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.hidden{display:none}table{width:100%;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #ddd;text-align:left} @media print{header,.no-print,#auth,#actions{display:none!important}body{background:white}.panel{box-shadow:none}}</style></head><body><header><h1>Gerador de Prontuário NR-13</h1><div>Versão 33 • Preparado para publicação HTTPS • Cofre local criptografado • Relatório preliminar</div></header><main><div class="warn">Protótipo para uso local ou hospedagem HTTPS: a senha protege os dados deste aplicativo por criptografia, mas <b>não é um login de servidor</b>. O código hospedado pode ser público, mas nunca inclua dados confidenciais ou senhas nos arquivos publicados. Dados permanecem no navegador utilizado, não sincronizam entre dispositivos. Cálculos ASME e PMTA não estão implementados nem validados.</div><section class="panel no-print" id="auth"><h2>Acesso aos projetos</h2><p>Defina uma senha na primeira utilização ou digite a senha para abrir os projetos salvos neste navegador. A senha não é recuperável.</p><label>Senha do cofre <input type="password" id="password" autocomplete="new-password" minlength="10" placeholder="Mínimo de 10 caracteres"></label><button id="unlock">Criar / desbloquear cofre</button><button id="import">Importar backup criptografado</button><input id="file" type="file" accept="application/json,.json" hidden><p id="authmsg" role="status"></p></section><div id="app" class="hidden"><section class="panel no-print" id="actions"><button id="new">Nova caldeira</button><button id="save">Salvar projeto criptografado</button><button id="export">Exportar backup criptografado</button><button id="lock">Bloquear</button><p id="status" role="status"></p><p class="warn">Salve o projeto após cada alteração e exporte backups regularmente. O armazenamento do navegador pode ser apagado; projetos não são sincronizados entre aparelhos.</p><label>Projetos existentes<select id="projects"></select></label></section><section class="panel"><h2>Identificação da caldeira</h2><div class="grid"><label>TAG<input id="tag"></label><label>Tipo<select id="tipo"><option>Flamotubular</option><option>Aquatubular</option></select></label><label>Fabricante<input id="fabricante"></label><label>Número de série<input id="serie"></label><label>Ano de fabricação<input id="ano"></label><label>Código de construção e edição<input id="codigo" placeholder="Confirmar conforme documentação"></label><label>Pressão de projeto (bar)<input id="pressao" type="number" step="any"></label><label>Temperatura de projeto (°C)<input id="temperatura" type="number" step="any"></label></div><h2>Componentes e avaliações</h2><p class="muted">Comparação dimensional apenas; a espessura mínima deve vir de memória de cálculo validada externamente.</p><div class="grid"><label>Componente<select id="componente"><option>Costado</option><option>Tubo</option><option>Tampo</option><option>Espelho</option><option>Bocal</option></select></label><label>Identificação do componente<input id="ctag"></label><label>Espessura medida (mm)<input id="medida" type="number" step="any"></label><label>Reserva de corrosão (mm)<input id="corrosao" type="number" step="any"></label><label>Espessura mínima validada (mm)<input id="minima" type="number" step="any"></label><label>Referência da memória de cálculo<input id="referencia"></label></div><button class="no-print" id="add">Adicionar componente</button><div style="overflow:auto"><table><thead><tr><th>Componente</th><th>Medida</th><th>Disponível</th><th>Mínima validada</th><th>Diferença</th><th class="no-print">Ação</th></tr></thead><tbody id="rows"></tbody></table></div><h2>Observações e pendências</h2><textarea id="obs" rows="5"></textarea><h2>Responsabilidade técnica</h2><div class="grid"><label>Profissional responsável<input id="responsavel"></label><label>Registro profissional<input id="registro"></label></div><p class="warn">RELATÓRIO PRELIMINAR — Não determina PMTA, não atesta aptidão operacional e não substitui inspeção, cálculos normativos ou assinatura de profissional legalmente habilitado.</p><button class="no-print" onclick="window.print()">Imprimir / salvar como PDF</button></section></div></main><script>
-const $=id=>document.getElementById(id), ids=['tag','tipo','fabricante','serie','ano','codigo','pressao','temperatura','obs','responsavel','registro'];let vault=null,key=null,salt=null,projects=[],active=0;const enc=new TextEncoder(),dec=new TextDecoder();const b64=a=>btoa(String.fromCharCode(...new Uint8Array(a))),un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));async function derive(p,s){let raw=await crypto.subtle.importKey('raw',enc.encode(p),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt:s,iterations:250000,hash:'SHA-256'},raw,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}async function encrypt(data){let iv=crypto.getRandomValues(new Uint8Array(12)),cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(JSON.stringify(data)));return {version:1,salt:b64(salt),iv:b64(iv),ciphertext:b64(cipher)}}async function decrypt(obj,k){return JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:un64(obj.iv)},k,un64(obj.ciphertext))))}function empty(){return {tag:'',tipo:'Flamotubular',components:[]}}function read(){let p={...projects[active]};for(let id of ids)p[id]=$(id).value;return p}function render(){let p=projects[active];for(let id of ids)$(id).value=p[id]??''; $('projects').innerHTML='';projects.forEach((v,i)=>{let o=document.createElement('option');o.value=i;o.textContent=(v.tag||'Sem TAG')+' — projeto '+(i+1);$('projects').append(o)});$('projects').value=active;let tbody=$('rows');tbody.replaceChildren();(p.components||[]).forEach((c,i)=>{let tr=document.createElement('tr');let avail=c.medida-c.corrosao,diff=avail-c.minima;for(let t of [c.tipo+' / '+c.tag,c.medida.toFixed(2),avail.toFixed(2),c.minima.toFixed(2),diff.toFixed(2)]){let td=document.createElement('td');td.textContent=t;tr.append(td)}let td=document.createElement('td');td.className='no-print';let b=document.createElement('button');b.textContent='Excluir';b.onclick=()=>{projects[active]=read();projects[active].components.splice(i,1);render()};td.append(b);tr.append(td);tbody.append(tr)})}async function persist(){projects[active]=read();let obj=await encrypt(projects);localStorage.setItem('nr13_v32_vault',JSON.stringify(obj));$('status').textContent='Projetos criptografados e salvos neste navegador.';render()}$('unlock').onclick=async()=>{try{if(!crypto.subtle)throw Error('Este navegador não permite criptografia neste contexto. Abra em HTTPS ou ambiente local compatível.');let p=$('password').value;if(p.length<10)throw Error('Use senha com pelo menos 10 caracteres.');vault=JSON.parse(localStorage.getItem('nr13_v32_vault')||'null');salt=vault?un64(vault.salt):crypto.getRandomValues(new Uint8Array(16));key=await derive(p,salt);projects=vault?await decrypt(vault,key):[empty()];if(!Array.isArray(projects)||!projects.length)projects=[empty()];active=0;$('auth').classList.add('hidden');$('app').classList.remove('hidden');render();if(!vault)await persist();$('password').value=''}catch(e){$('authmsg').textContent='Não foi possível abrir: '+e.message}};$('save').onclick=()=>persist().catch(e=>alert(e.message));$('new').onclick=()=>{projects[active]=read();projects.push(empty());active=projects.length-1;render()};$('projects').onchange=e=>{projects[active]=read();active=Number(e.target.value);render()};$('add').onclick=()=>{let medida=Number($('medida').value),corrosao=Number($('corrosao').value),minima=Number($('minima').value);if(![$('medida').value,$('corrosao').value,$('minima').value].every(x=>x.trim()!=='' )||![medida,corrosao,minima].every(Number.isFinite)||medida<=0||corrosao<0||minima<=0||corrosao>medida){alert('Informe espessuras válidas.');return}projects[active]=read();(projects[active].components??=[]).push({tipo:$('componente').value,tag:$('ctag').value,medida,corrosao,minima,referencia:$('referencia').value});render()};$('export').onclick=async()=>{projects[active]=read();let obj=await encrypt(projects),blob=new Blob([JSON.stringify(obj)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='NR13_backup_criptografado.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};$('lock').onclick=()=>{key=null;projects=[];$('app').classList.add('hidden');$('auth').classList.remove('hidden')};$('import').onclick=()=>$('file').click();$('file').onchange=async e=>{try{let obj=JSON.parse(await e.target.files[0].text());if(obj.version!==1||!obj.salt||!obj.iv||!obj.ciphertext)throw Error('Formato de backup inválido');localStorage.setItem('nr13_v32_vault',JSON.stringify(obj));$('authmsg').textContent='Backup importado. Digite a senha correspondente para abrir.'}catch(err){$('authmsg').textContent=err.message}};
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gerador de Prontuário NR-13 — V34</title><style>body{font:16px system-ui;background:#f3f6fa;color:#172b45;margin:0}header{background:#12345a;color:white;padding:20px}main{max-width:950px;margin:auto;padding:18px}.panel{background:white;border-radius:12px;padding:20px;margin:14px 0;box-shadow:0 2px 10px #1232}input,select,textarea,button{font:inherit;padding:10px;box-sizing:border-box;max-width:100%}input,select,textarea{width:100%;border:1px solid #aeb9c6;border-radius:6px}label{display:block;margin:12px 0}button{background:#145a86;color:white;border:0;border-radius:7px;margin:4px;cursor:pointer}button:disabled{opacity:.5}.muted{color:#536477}.warn{background:#fff3d6;padding:12px;border-radius:8px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.hidden{display:none}table{width:100%;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #ddd;text-align:left} @media print{header,.no-print,#auth,#actions{display:none!important}body{background:white}.panel{box-shadow:none}}.fotos{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}.foto{margin:0;border:1px solid #d5dde6;border-radius:8px;padding:8px;break-inside:avoid;page-break-inside:avoid}.foto img{width:100%;height:auto;border-radius:6px;display:block}.foto .no-print>*{margin:4px 0;width:100%}.memo{border:1px solid #c9d4e0;border-left:5px solid #145a86;border-radius:8px;padding:12px;margin:12px 0;break-inside:avoid;page-break-inside:avoid}.memo h3{margin:0 0 8px}.memo table{margin:8px 0}.resumo{background:#eef4fa}.erro{color:#a4161a;font-weight:600}.ok{color:#1b6b3a;font-weight:600}.print-only{display:none}@page{margin:15mm;@bottom-right{content:"Página " counter(page) " de " counter(pages)}}@media print{.print-only{display:block}.hidden{display:none!important}.fotos{grid-template-columns:1fr 1fr}}</style></head><body><header><h1>Gerador de Prontuário NR-13</h1><div>Versão 34 • Relatório de inspeção NR-13 • Memorial de cálculo ASME I / VIII-1 • Cofre local criptografado</div></header><main><div class="warn">Protótipo para uso local ou hospedagem HTTPS: a senha protege os dados deste aplicativo por criptografia, mas <b>não é um login de servidor</b>. O código hospedado pode ser público, mas nunca inclua dados confidenciais ou senhas nos arquivos publicados. Dados permanecem no navegador utilizado, não sincronizam entre dispositivos. Memorial de cálculo implementado apenas para os componentes listados (ASME VIII-1 UG-27/UG-32 e ASME I PG-27); tensões admissíveis e eficiências de junta são informadas pelo usuário. Todo resultado deve ser conferido e assinado por Profissional Legalmente Habilitado (PLH).</div><section class="panel no-print" id="auth"><h2>Acesso aos projetos</h2><p>Defina uma senha na primeira utilização ou digite a senha para abrir os projetos salvos neste navegador. A senha não é recuperável.</p><label>Senha do cofre <input type="password" id="password" autocomplete="new-password" minlength="10" placeholder="Mínimo de 10 caracteres"></label><button id="unlock">Criar / desbloquear cofre</button><button id="import">Importar backup criptografado</button><input id="file" type="file" accept="application/json,.json" hidden><p id="authmsg" role="status"></p></section><div id="app" class="hidden"><section class="panel no-print" id="actions"><button id="new">Novo equipamento</button><button id="save">Salvar projeto criptografado</button><button id="export">Exportar backup criptografado</button><button id="lock">Bloquear</button><p id="status" role="status"></p><p class="warn">Salve o projeto após cada alteração e exporte backups regularmente. O armazenamento do navegador pode ser apagado; projetos não são sincronizados entre aparelhos.</p><label>Projetos existentes<select id="projects"></select></label></section><section class="panel"><h2 id="tituloRel">Identificação do equipamento</h2><div class="grid"><label>Equipamento<select id="equip"><option>Caldeira</option><option>Vaso de pressão</option></select></label><label>TAG<input id="tag"></label><label class="so-cald">Tipo da caldeira<select id="tipo"><option>Flamotubular</option><option>Aquatubular</option><option>Mista</option></select></label><label class="so-vaso">Tipo do vaso<input id="tipovaso" placeholder="Ex.: vertical, horizontal, esférico, trocador"></label><label class="so-cald">Categoria (NR-13 13.4.1.1)<select id="catcald"><option></option><option>A</option><option>B</option></select></label><label class="so-vaso">Categoria (NR-13 13.5.1.2)<select id="catvaso"><option></option><option>I</option><option>II</option><option>III</option><option>IV</option><option>V</option></select></label><label class="so-vaso">Fluidos de serviço<input id="fluidos"></label><label>Fabricante<input id="fabricante"></label><label>Número de ordem / identificação<input id="serie"></label><label>Ano de fabricação<input id="ano"></label><label>Código de construção e edição<input id="codigo" placeholder="Confirmar conforme documentação"></label><label>Pressão de projeto (bar)<input id="pressao" type="number" step="any"></label><label>Temperatura de projeto (°C)<input id="temperatura" type="number" step="any"></label><label>PMTA de placa (bar)<input id="pmtaplaca" type="number" step="any"></label><label class="so-cald">Capacidade de produção de vapor (kg/h)<input id="capvapor" type="number" step="any"></label><label class="so-cald">Área de superfície de aquecimento (m²)<input id="areaaq" type="number" step="any"></label></div><h2>Componentes e avaliações</h2><p class="muted">Comparação dimensional apenas; a espessura mínima deve vir de memória de cálculo validada externamente.</p><div class="grid"><label>Componente<select id="componente"><option>Costado</option><option>Tubo</option><option>Tampo</option><option>Espelho</option><option>Bocal</option></select></label><label>Identificação do componente<input id="ctag"></label><label>Espessura medida (mm)<input id="medida" type="number" step="any"></label><label>Reserva de corrosão (mm)<input id="corrosao" type="number" step="any"></label><label>Espessura mínima validada (mm)<input id="minima" type="number" step="any"></label><label>Referência da memória de cálculo<input id="referencia"></label></div><button class="no-print" id="add">Adicionar componente</button><div style="overflow:auto"><table><thead><tr><th>Componente</th><th>Medida</th><th>Disponível</th><th>Mínima validada</th><th>Diferença</th><th class="no-print">Ação</th></tr></thead><tbody id="rows"></tbody></table></div><h2>Relatório de inspeção de segurança</h2>
+<p class="muted" id="relbase"></p>
+<div class="grid">
+<label>Tipo de inspeção<select id="rtipoinsp"><option></option><option>Inicial</option><option>Periódica</option><option>Extraordinária</option></select></label>
+<label>Escopo<select id="rescopo"><option></option><option>Exame externo</option><option>Exame interno</option><option>Exames externo e interno</option></select></label>
+<label>Data de início<input id="rdatai" type="date"></label>
+<label>Data de término<input id="rdataf" type="date"></label>
+<label>Nº do certificado de inspeção e teste da(s) válvula(s) de segurança<input id="rcertpsv"></label>
+<label>Data prevista para a próxima inspeção<input id="rproxima" type="date"></label>
+</div>
+<label>Descrição das inspeções, exames e testes executados<textarea id="rdesc" rows="5" placeholder="Ex.: exame visual externo e interno, medição de espessura por ultrassom (pontos e croqui), teste hidrostático, ensaios não destrutivos aplicados, inspeção de dispositivos de segurança e instrumentos."></textarea></label>
+<label>Resultados das inspeções e intervenções executadas<textarea id="rresult" rows="5"></textarea></label>
+<label class="so-cald">Itens da NR-13 não atendidos<textarea id="rnaoatend" rows="3"></textarea></label>
+<label>Recomendações e providências necessárias<textarea id="rrecom" rows="4"></textarea></label>
+<div class="grid"><label>Parecer conclusivo<select id="rparecer"><option></option><option>Apto a operar até a próxima inspeção</option><option>Apto a operar com restrições</option><option>Inapto a operar</option></select></label></div>
+<label>Fundamentação do parecer quanto à integridade até a próxima inspeção<textarea id="rparecertxt" rows="3"></textarea></label>
+
+<h2>Registros fotográficos</h2>
+<p class="muted" id="fotobase"></p>
+<div class="no-print grid"><label>Adicionar fotos<input id="fotoin" type="file" accept="image/*" multiple></label></div>
+<p id="fotomsg" class="muted no-print" role="status"></p>
+<div id="fotos" class="fotos"></div>
+
+<h2>Memorial de cálculo — PMTA</h2>
+<p class="muted">Base: <span id="membase"></span>. Pressões manométricas. Unidades: MPa e mm (1 bar = 0,1 MPa; 1 kgf/cm² = 0,0980665 MPa). A pressão usada para espessura requerida é a pressão de projeto informada na identificação.</p>
+<div class="no-print">
+<div class="grid">
+<label>Componente<select id="mtipo"></select></label>
+<label>Identificação do componente<input id="mid" placeholder="Ex.: Costado, Tampo superior"></label>
+<label>Material (especificação ASME/ASTM)<input id="mmat" placeholder="Ex.: SA-516 Gr. 70"></label>
+<label>Tensão admissível S (MPa)<input id="mS" type="number" step="any"></label>
+<label>Referência de S (ASME II-D, tabela, temperatura, edição)<input id="mSref"></label>
+<label id="lmdim">Dimensão (mm)<input id="mdim" type="number" step="any"></label>
+<label>Espessura medida (mm)<input id="mt" type="number" step="any"></label>
+<label>Sobrespessura de corrosão a descontar (mm)<input id="mCA" type="number" step="any" value="0"></label>
+<label class="mcampo mE">Eficiência de junta E<input id="mE" type="number" step="any" value="1"></label>
+<label class="mcampo mE2">Eficiência E das juntas circunferenciais<input id="mE2" type="number" step="any" value="1"></label>
+<label class="mcampo my">Coeficiente y (PG-27.4)<input id="my" type="number" step="any" value="0.4"></label>
+<label class="mcampo mC">C — sobrespessura mínima (PG-27.4) (mm)<input id="mC" type="number" step="any" value="0"></label>
+<label class="mcampo me">e — fator para extremidade mandrilada (PG-27.4) (mm)<input id="me" type="number" step="any" value="0"></label>
+<label>Carga estática do líquido no componente (bar)<input id="mhead" type="number" step="any" value="0"></label>
+<label>Referência da eficiência / observações<input id="mobs" placeholder="Ex.: UW-12, junta tipo 1, RX total"></label>
+</div>
+<label class="mcampo mknuckle"><input id="mknuckle" type="checkbox" style="width:auto"> Confirmo raio de rebordo = 6% do raio de coroa e raio de coroa ≤ diâmetro externo do casco (condição de UG-32 para este tampo)</label>
+<button id="madd">Adicionar ao memorial</button>
+</div>
+<div id="memorial"></div>
+<div id="memresumo"></div>
+<h2>Observações e pendências</h2><textarea id="obs" rows="5"></textarea><h2>Responsabilidade técnica</h2><div class="grid"><label>Profissional Legalmente Habilitado (PLH)<input id="responsavel"></label><label>Registro no conselho de classe<input id="registro"></label><label>Técnicos participantes (nomes)<input id="tecnicos"></label></div><p class="warn">Documento gerado por software de apoio. Os cálculos seguem as fórmulas indicadas no memorial, com dados informados pelo usuário; a validade do relatório, da PMTA e do parecer depende da verificação e assinatura do PLH responsável.</p><button class="no-print" onclick="window.print()">Imprimir / salvar como PDF</button></section></div></main><script>
+// Armazenamento do cofre criptografado: IndexedDB (suporta fotos), com migração do localStorage da V33.
+const VAULT_KEY='nr13_v32_vault';
+function idb(){return new Promise((res,rej)=>{if(!window.indexedDB)return rej(Error('IndexedDB indisponível'));const r=indexedDB.open('nr13_db',1);r.onupgradeneeded=()=>r.result.createObjectStore('vault');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
+async function vaultGet(){try{const db=await idb();const v=await new Promise((res,rej)=>{const q=db.transaction('vault').objectStore('vault').get(VAULT_KEY);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)});if(v)return v}catch(e){}return JSON.parse(localStorage.getItem(VAULT_KEY)||'null')}
+async function vaultSet(obj){try{const db=await idb();await new Promise((res,rej)=>{const t=db.transaction('vault','readwrite');t.objectStore('vault').put(obj,VAULT_KEY);t.oncomplete=res;t.onerror=()=>rej(t.error)});return}catch(e){}localStorage.setItem(VAULT_KEY,JSON.stringify(obj))}
+</script>
+<script id="asme">
+// ===== Módulo de cálculo ASME (funções puras; testado em tests/asme.test.js) =====
+// Unidades: pressão e tensão em MPa (manométrica), comprimentos em mm.
+// Fórmulas: ASME BPVC Seção VIII Div.1 UG-27 e UG-32; ASME BPVC Seção I PG-27.2.1 e PG-27.2.2.
+// As tensões admissíveis S (ASME II-D) e eficiências de junta E são dados de entrada do PLH.
+const ASME=(()=>{
+const TIPOS={
+ vIII_cil:{secao:'VIII-1',nome:'Casco cilíndrico — pressão interna',ref:'ASME VIII-1 UG-27(c)(1) e (c)(2)',dim:'Diâmetro interno D (mm)',campos:['mE','mE2']},
+ vIII_eli:{secao:'VIII-1',nome:'Tampo semielíptico 2:1',ref:'ASME VIII-1 UG-32(d)',dim:'Diâmetro interno D (mm)',campos:['mE']},
+ vIII_tori:{secao:'VIII-1',nome:'Tampo toriesférico (rebordo 6%)',ref:'ASME VIII-1 UG-32(e)',dim:'Raio interno de coroa L (mm)',campos:['mE','mknuckle']},
+ vIII_hemi:{secao:'VIII-1',nome:'Tampo hemisférico / casco esférico',ref:'ASME VIII-1 UG-27(d) e UG-32(f)',dim:'Diâmetro interno D (mm)',campos:['mE']},
+ I_casco:{secao:'I',nome:'Costado / tubulão / coletor (raio interno)',ref:'ASME I PG-27.2.2',dim:'Diâmetro interno D (mm)',campos:['mE','my','mC']},
+ I_tubo:{secao:'I',nome:'Tubo de caldeira (diâmetro externo ≤ 125 mm)',ref:'ASME I PG-27.2.1',dim:'Diâmetro externo Do (mm)',campos:['me']}
+};
+const n=x=>Number.isFinite(x);
+function calc(c,Pproj){
+ const T=TIPOS[c.tipo];const r={ref:T?T.ref:'',nome:T?T.nome:'',dados:[],formulas:[],erros:[],avisos:[],treq:NaN,pcalc:NaN,pmta:NaN};
+ if(!T){r.erros.push('Tipo de componente desconhecido');return r}
+ const S=c.S,E=n(c.E)?c.E:1,E2=n(c.E2)?c.E2:E,CA=n(c.CA)?c.CA:0,te=c.t-CA,head=n(c.head)?c.head:0;
+ if(!(S>0))r.erros.push('Tensão admissível S deve ser maior que zero.');
+ if(!(c.dim>0))r.erros.push('Dimensão deve ser maior que zero.');
+ if(!(c.t>0))r.erros.push('Espessura medida deve ser maior que zero.');
+ if(!(CA>=0))r.erros.push('Sobrespessura de corrosão não pode ser negativa.');
+ if(!(te>0))r.erros.push('Espessura disponível (medida − corrosão) deve ser maior que zero.');
+ if(T.campos.includes('mE')&&!(E>0&&E<=1))r.erros.push('Eficiência de junta E deve estar entre 0 e 1.');
+ if(T.campos.includes('mE2')&&!(E2>0&&E2<=1))r.erros.push('Eficiência E das juntas circunferenciais deve estar entre 0 e 1.');
+ if(head<0)r.erros.push('Carga estática não pode ser negativa.');
+ if(r.erros.length)return r;
+ const P=n(Pproj)&&Pproj>0?Pproj+head:NaN; // pressão para espessura requerida (projeto + coluna)
+ r.dados.push(['S',S,'MPa'],['t medida',c.t,'mm'],['Corrosão a descontar',CA,'mm'],['t disponível',te,'mm']);
+ if(n(P))r.dados.push(['P (projeto + carga estática)',P,'MPa']);
+ let tq=NaN,pc=NaN;
+ switch(c.tipo){
+ case 'vIII_cil':{const R=c.dim/2+CA;r.dados.push(['R (raio interno corroído)',R,'mm'],['E juntas longitudinais',E,''],['E juntas circunferenciais',E2,'']);
+  const Pc=S*E*te/(R+0.6*te),Pl=2*S*E2*te/(R-0.4*te);
+  r.formulas.push(['Tensão circunferencial: P = S·E·t / (R + 0,6·t)',Pc],['Tensão longitudinal: P = 2·S·E·t / (R − 0,4·t)',Pl]);
+  pc=Math.min(Pc,Pl);
+  if(te>R/2)r.erros.push('t > R/2: fora do limite de UG-27(c). Aplicar Apêndice 1-2 (não implementado).');
+  if(Pc>0.385*S*E)r.erros.push('P > 0,385·S·E: fora do limite de UG-27(c)(1). Aplicar Apêndice 1-2 (não implementado).');
+  if(Pl>1.25*S*E2)r.avisos.push('P > 1,25·S·E na tensão longitudinal: verificar limite de UG-27(c)(2).');
+  if(n(P)){const tc=P*R/(S*E-0.6*P),tl=P*R/(2*S*E2+0.4*P);r.formulas.push(['t requerida circ.: t = P·R / (S·E − 0,6·P)',tc],['t requerida long.: t = P·R / (2·S·E + 0,4·P)',tl]);tq=Math.max(tc,tl)}
+  break}
+ case 'vIII_eli':{const D=c.dim+2*CA;r.dados.push(['D (diâmetro interno corroído)',D,'mm'],['E',E,'']);
+  pc=2*S*E*te/(D+0.2*te);r.formulas.push(['P = 2·S·E·t / (D + 0,2·t)',pc]);
+  if(n(P)){tq=P*D/(2*S*E-0.2*P);r.formulas.push(['t requerida: t = P·D / (2·S·E − 0,2·P)',tq])}
+  if(te/(0.9*D)<0.002)r.avisos.push('Relação t/L < 0,002 (L ≈ 0,9·D): verificar regras complementares do Apêndice 1-4.');
+  break}
+ case 'vIII_tori':{if(!c.knuckle){r.erros.push('Fórmula de UG-32(e) válida apenas com rebordo de 6% de L e L ≤ diâmetro externo do casco. Confirme a geometria ou use o Apêndice 1-4 (não implementado).');return r}
+  const L=c.dim+CA;r.dados.push(['L (raio de coroa corroído)',L,'mm'],['E',E,'']);
+  pc=S*E*te/(0.885*L+0.1*te);r.formulas.push(['P = S·E·t / (0,885·L + 0,1·t)',pc]);
+  if(n(P)){tq=0.885*P*L/(S*E-0.1*P);r.formulas.push(['t requerida: t = 0,885·P·L / (S·E − 0,1·P)',tq])}
+  if(te/L<0.002)r.avisos.push('Relação t/L < 0,002: verificar regras complementares do Apêndice 1-4.');
+  break}
+ case 'vIII_hemi':{const L=c.dim/2+CA;r.dados.push(['L (raio interno corroído)',L,'mm'],['E',E,'']);
+  pc=2*S*E*te/(L+0.2*te);r.formulas.push(['P = 2·S·E·t / (L + 0,2·t)',pc]);
+  if(te>0.356*L)r.erros.push('t > 0,356·L: fora do limite de UG-27(d). Aplicar Apêndice 1-3 (não implementado).');
+  if(pc>0.665*S*E)r.erros.push('P > 0,665·S·E: fora do limite de UG-27(d). Aplicar Apêndice 1-3 (não implementado).');
+  if(n(P)){tq=P*L/(2*S*E-0.2*P);r.formulas.push(['t requerida: t = P·L / (2·S·E − 0,2·P)',tq])}
+  break}
+ case 'I_casco':{const R=c.dim/2+CA,y=n(c.y)?c.y:0.4,C=n(c.C)?c.C:0;r.dados.push(['R (raio interno corroído)',R,'mm'],['E',E,''],['y',y,''],['C',C,'mm']);
+  if(!(y>0&&y<1)){r.erros.push('Coeficiente y inválido.');return r}
+  if(!(C>=0)||te<=C){r.erros.push('C inválido ou maior que a espessura disponível.');return r}
+  pc=S*E*(te-C)/(R+(1-y)*(te-C));r.formulas.push(['P = S·E·(t − C) / [R + (1 − y)·(t − C)]',pc]);
+  if(n(P)){tq=P*R/(S*E-(1-y)*P)+C;r.formulas.push(['t requerida: t = P·R / [S·E − (1 − y)·P] + C',tq])}
+  r.avisos.push('Confirmar y na tabela de PG-27.4 conforme material e temperatura, e limites de aplicação de PG-27.');
+  break}
+ case 'I_tubo':{const D=c.dim,e=n(c.e)?c.e:0;r.dados.push(['Do (diâmetro externo)',D,'mm'],['e',e,'mm']);
+  if(D>125){r.erros.push('PG-27.2.1 aplica-se a tubos com diâmetro externo até 125 mm (5 in.). Usar PG-27.2.2.');return r}
+  if(!(e>=0)){r.erros.push('Fator e inválido.');return r}
+  pc=S*(2*te-0.01*D-2*e)/(D-(te-0.005*D-e));r.formulas.push(['P = S·(2·t − 0,01·Do − 2·e) / [Do − (t − 0,005·Do − e)]',pc]);
+  if(n(P)){tq=P*D/(2*S+P)+0.005*D+e;r.formulas.push(['t requerida: t = P·Do / (2·S + P) + 0,005·Do + e',tq])}
+  if(!(pc>0))r.erros.push('Espessura insuficiente para a fórmula de PG-27.2.1.');
+  break}
+ }
+ if(n(P)&&!(tq>0&&Number.isFinite(tq)))r.erros.push('Pressão de projeto fora do domínio da fórmula (denominador nulo ou negativo).');
+ if(!(pc>0&&Number.isFinite(pc)))r.erros.push('PMTA calculada inválida para os dados informados.');
+ if(r.erros.length)return r;
+ r.pcalc=pc;r.pmta=pc-head;r.treq=tq;
+ if(head>0)r.formulas.push(['PMTA do componente = P calculada − carga estática',r.pmta]);
+ if(n(tq)&&n(P))r.atende=te>=tq;
+ return r;
+}
+return {TIPOS,calc};
+})();
+if(typeof module!=='undefined')module.exports=ASME;
+</script>
+<script>
+const $=id=>document.getElementById(id), ids=['tag','tipo','fabricante','serie','ano','codigo','pressao','temperatura','obs','responsavel','registro'];let vault=null,key=null,salt=null,projects=[],active=0;const enc=new TextEncoder(),dec=new TextDecoder();const b64=a=>btoa(String.fromCharCode(...new Uint8Array(a))),un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));async function derive(p,s){let raw=await crypto.subtle.importKey('raw',enc.encode(p),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt:s,iterations:250000,hash:'SHA-256'},raw,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}async function encrypt(data){let iv=crypto.getRandomValues(new Uint8Array(12)),cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(JSON.stringify(data)));return {version:1,salt:b64(salt),iv:b64(iv),ciphertext:b64(cipher)}}async function decrypt(obj,k){return JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:un64(obj.iv)},k,un64(obj.ciphertext))))}function empty(){return {equip:'Caldeira',tag:'',tipo:'Flamotubular',components:[],fotos:[],memorial:[]}}function read(){let p={...projects[active]};for(let id of ids)p[id]=$(id).value;return p}function render(){let p=projects[active];for(let id of ids)$(id).value=p[id]??''; $('projects').innerHTML='';projects.forEach((v,i)=>{let o=document.createElement('option');o.value=i;o.textContent=(v.tag||'Sem TAG')+' — projeto '+(i+1);$('projects').append(o)});$('projects').value=active;let tbody=$('rows');tbody.replaceChildren();(p.components||[]).forEach((c,i)=>{let tr=document.createElement('tr');let avail=c.medida-c.corrosao,diff=avail-c.minima;for(let t of [c.tipo+' / '+c.tag,c.medida.toFixed(2),avail.toFixed(2),c.minima.toFixed(2),diff.toFixed(2)]){let td=document.createElement('td');td.textContent=t;tr.append(td)}let td=document.createElement('td');td.className='no-print';let b=document.createElement('button');b.textContent='Excluir';b.onclick=()=>{projects[active]=read();projects[active].components.splice(i,1);render()};td.append(b);tr.append(td);tbody.append(tr)})}async function persist(){projects[active]=read();let obj=await encrypt(projects);await vaultSet(obj);$('status').textContent='Projetos criptografados e salvos neste navegador.';render()}$('unlock').onclick=async()=>{try{if(!crypto.subtle)throw Error('Este navegador não permite criptografia neste contexto. Abra em HTTPS ou ambiente local compatível.');let p=$('password').value;if(p.length<10)throw Error('Use senha com pelo menos 10 caracteres.');vault=await vaultGet();salt=vault?un64(vault.salt):crypto.getRandomValues(new Uint8Array(16));key=await derive(p,salt);projects=vault?await decrypt(vault,key):[empty()];if(!Array.isArray(projects)||!projects.length)projects=[empty()];active=0;$('auth').classList.add('hidden');$('app').classList.remove('hidden');render();if(!vault)await persist();$('password').value=''}catch(e){$('authmsg').textContent='Não foi possível abrir: '+e.message}};$('save').onclick=()=>persist().catch(e=>alert(e.message));$('new').onclick=()=>{projects[active]=read();projects.push(empty());active=projects.length-1;render()};$('projects').onchange=e=>{projects[active]=read();active=Number(e.target.value);render()};$('add').onclick=()=>{let medida=Number($('medida').value),corrosao=Number($('corrosao').value),minima=Number($('minima').value);if(![$('medida').value,$('corrosao').value,$('minima').value].every(x=>x.trim()!=='' )||![medida,corrosao,minima].every(Number.isFinite)||medida<=0||corrosao<0||minima<=0||corrosao>medida){alert('Informe espessuras válidas.');return}projects[active]=read();(projects[active].components??=[]).push({tipo:$('componente').value,tag:$('ctag').value,medida,corrosao,minima,referencia:$('referencia').value});render()};$('export').onclick=async()=>{projects[active]=read();let obj=await encrypt(projects),blob=new Blob([JSON.stringify(obj)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='NR13_backup_criptografado.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};$('lock').onclick=()=>{key=null;projects=[];$('app').classList.add('hidden');$('auth').classList.remove('hidden')};$('import').onclick=()=>$('file').click();$('file').onchange=async e=>{try{let obj=JSON.parse(await e.target.files[0].text());if(obj.version!==1||!obj.salt||!obj.iv||!obj.ciphertext)throw Error('Formato de backup inválido');await vaultSet(obj);$('authmsg').textContent='Backup importado. Digite a senha correspondente para abrir.'}catch(err){$('authmsg').textContent=err.message}};
+</script>
+<script>
+// ===== V34: relatório de inspeção (NR-13), registros fotográficos e memorial de cálculo ASME =====
+ids.push('equip','tipovaso','catcald','catvaso','fluidos','pmtaplaca','capvapor','areaaq','tecnicos','rtipoinsp','rescopo','rdatai','rdataf','rcertpsv','rproxima','rdesc','rresult','rnaoatend','rrecom','rparecer','rparecertxt');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=(x,d=3)=>Number.isFinite(x)?x.toLocaleString('pt-BR',{minimumFractionDigits:d,maximumFractionDigits:d}):'—';
+const titulodoc=document.createElement('h1');titulodoc.id='titulodoc';titulodoc.className='print-only';$('tituloRel').before(titulodoc);
+const isCald=()=>($('equip').value||'Caldeira')==='Caldeira';
+function aplicaEquip(){
+ const c=isCald();
+ document.querySelectorAll('.so-cald').forEach(e=>e.classList.toggle('hidden',!c));
+ document.querySelectorAll('.so-vaso').forEach(e=>e.classList.toggle('hidden',c));
+ titulodoc.textContent='Relatório de Inspeção de Segurança — '+(c?'Caldeira':'Vaso de Pressão')+' — NR-13';
+ $('tituloRel').textContent=c?'Identificação da caldeira (dados de placa — NR-13 13.4.1.3)':'Identificação do vaso de pressão (NR-13 13.5.1.3)';
+ $('relbase').textContent='Conteúdo mínimo conforme NR-13, subitem '+(c?'13.4.4.12':'13.5.4.11')+' (redação da Portaria MTP nº 1.846/2022). Emissão em até 60 dias após a inspeção, ou 90 dias em parada geral de manutenção (subitem 13.3.8). Conferir sempre com o texto oficial vigente.';
+ $('fotobase').textContent=c?'A NR-13 exige registros fotográficos do exame interno da caldeira.':'A NR-13 exige registro fotográfico das anomalias detectadas nos exames interno e externo do vaso.';
+ $('membase').textContent=(c?'ASME BPVC Seção I — PG-27':'ASME BPVC Seção VIII, Divisão 1 — UG-27 e UG-32')+($('codigo').value?' — código/edição informado: '+$('codigo').value:' — informe código e edição na identificação');
+ const sec=c?'I':'VIII-1',sel=$('mtipo'),atual=sel.value;sel.innerHTML='';
+ for(const [k,t] of Object.entries(ASME.TIPOS))if(t.secao===sec){const o=document.createElement('option');o.value=k;o.textContent=t.nome+' ('+t.ref+')';sel.append(o)}
+ if([...sel.options].some(o=>o.value===atual))sel.value=atual;
+ aplicaTipo();
+}
+function aplicaTipo(){
+ const t=ASME.TIPOS[$('mtipo').value];if(!t)return;
+ $('lmdim').firstChild.textContent=t.dim;
+ document.querySelectorAll('.mcampo').forEach(e=>{const k=[...e.classList].find(x=>x!=='mcampo');e.classList.toggle('hidden',!t.campos.includes(k))});
+}
+$('equip').onchange=()=>{aplicaEquip();renderMemorial()};
+$('mtipo').onchange=aplicaTipo;
+$('pressao').addEventListener('input',renderMemorial);
+$('codigo').addEventListener('input',()=>{aplicaEquip()});
+$('pmtaplaca').addEventListener('input',renderMemorial);
+
+// ---- Fotos: redimensionadas para no máximo 1600 px (JPEG) para caber no cofre local ----
+async function reduzFoto(file){
+ const bmp=await createImageBitmap(file,{imageOrientation:'from-image'});
+ const k=Math.min(1,1600/Math.max(bmp.width,bmp.height)),cv=document.createElement('canvas');
+ cv.width=Math.round(bmp.width*k);cv.height=Math.round(bmp.height*k);cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);
+ return cv.toDataURL('image/jpeg',0.8);
+}
+$('fotoin').onchange=async e=>{
+ const files=[...e.target.files];if(!files.length)return;$('fotomsg').textContent='Processando '+files.length+' foto(s)...';
+ projects[active]=read();const p=projects[active];p.fotos??=[];
+ for(const f of files){try{p.fotos.push({src:await reduzFoto(f),legenda:'',exame:isCald()?'Interno':'Interno',local:''})}catch(err){alert('Não foi possível ler '+f.name+': '+err.message)}}
+ e.target.value='';render();$('fotomsg').textContent='Fotos adicionadas. Salve o projeto criptografado para não perdê-las.';
+};
+function renderFotos(){
+ const box=$('fotos'),fotos=projects[active]?.fotos||[];box.replaceChildren();
+ fotos.forEach((f,i)=>{
+  const fig=document.createElement('figure');fig.className='foto';
+  const img=document.createElement('img');img.src=f.src;img.alt='Foto '+(i+1);fig.append(img);
+  const cap=document.createElement('figcaption');cap.className='print-only';
+  const upd=()=>{cap.textContent='Foto '+(i+1)+' — Exame '+(f.exame||'').toLowerCase()+(f.local?' — '+f.local:'')+(f.legenda?': '+f.legenda:'')};upd();
+  const ed=document.createElement('div');ed.className='no-print';
+  const sel=document.createElement('select');for(const o of ['Interno','Externo']){const op=document.createElement('option');op.textContent=o;sel.append(op)}sel.value=f.exame||'Interno';
+  sel.onchange=()=>{f.exame=sel.value;upd()};
+  const loc=document.createElement('input');loc.placeholder='Local / componente';loc.value=f.local||'';loc.oninput=()=>{f.local=loc.value;upd()};
+  const leg=document.createElement('textarea');leg.rows=2;leg.placeholder='Descrição da condição observada / anomalia';leg.value=f.legenda||'';leg.oninput=()=>{f.legenda=leg.value;upd()};
+  const del=document.createElement('button');del.textContent='Excluir foto';del.onclick=()=>{if(!confirm('Excluir a foto '+(i+1)+'?'))return;projects[active]=read();projects[active].fotos.splice(i,1);render()};
+  const lab=document.createElement('b');lab.textContent='Foto '+(i+1);
+  ed.append(lab,sel,loc,leg,del);fig.append(cap,ed);box.append(fig);
+ });
+}
+
+// ---- Memorial de cálculo ----
+const num=id=>{const v=$(id).value.trim();return v===''?NaN:Number(v)};
+$('madd').onclick=()=>{
+ const c={tipo:$('mtipo').value,id:$('mid').value,mat:$('mmat').value,S:num('mS'),Sref:$('mSref').value,dim:num('mdim'),t:num('mt'),CA:num('mCA')||0,E:num('mE'),E2:num('mE2'),y:num('my'),C:num('mC')||0,e:num('me')||0,head:(num('mhead')||0)/10,obs:$('mobs').value,knuckle:$('mknuckle').checked};
+ const r=ASME.calc(c,num('pressao')/10);
+ if(r.erros.length){alert('Componente não adicionado:\n- '+r.erros.join('\n- '));return}
+ if(!c.Sref.trim()&&!confirm('A referência da tensão admissível S (ASME II-D) está vazia. O memorial ficará sem rastreabilidade. Adicionar mesmo assim?'))return;
+ projects[active]=read();(projects[active].memorial??=[]).push(c);render();
+ for(const id of ['mid','mt','mdim'])$(id).value='';
+};
+function renderMemorial(){
+ const box=$('memorial'),res=$('memresumo'),lista=projects[active]?.memorial||[];
+ const Pp=num('pressao')/10;let html='',pmtas=[];
+ lista.forEach((c,i)=>{
+  const r=ASME.calc(c,Pp);
+  html+='<div class="memo"><h3>'+(i+1)+'. '+esc(r.nome)+(c.id?' — '+esc(c.id):'')+'</h3>';
+  html+='<p><b>Referência normativa:</b> '+esc(r.ref)+'<br><b>Material:</b> '+esc(c.mat||'não informado')+'<br><b>Tensão admissível S:</b> '+fmt(c.S,1)+' MPa — '+esc(c.Sref||'referência não informada')+(c.obs?'<br><b>Observações:</b> '+esc(c.obs):'')+'</p>';
+  if(r.erros.length){html+='<p class="erro">'+r.erros.map(esc).join('<br>')+'</p></div>';return}
+  html+='<table><tbody>'+r.dados.map(d=>'<tr><td>'+esc(d[0])+'</td><td>'+fmt(d[1],d[2]==='MPa'?4:3)+' '+esc(d[2])+'</td></tr>').join('')+'</tbody></table>';
+  html+='<table><thead><tr><th>Fórmula</th><th>Resultado</th></tr></thead><tbody>'+r.formulas.map(f=>{const mm=f[0].startsWith('t ');return '<tr><td>'+esc(f[0])+'</td><td>'+(mm?fmt(f[1],2)+' mm':fmt(f[1],4)+' MPa ('+fmt(f[1]*10,2)+' bar)')+'</td></tr>'}).join('')+'</tbody></table>';
+  html+='<p><b>PMTA do componente:</b> '+fmt(r.pmta,4)+' MPa = '+fmt(r.pmta*10,2)+' bar = '+fmt(r.pmta/0.0980665,2)+' kgf/cm²';
+  if(r.atende!==undefined)html+='<br><b>Espessura disponível × requerida na pressão de projeto:</b> '+fmt(c.t-(c.CA||0),2)+' mm × '+fmt(r.treq,2)+' mm — '+(r.atende?'<span class="ok">atende</span>':'<span class="erro">não atende</span>');
+  html+='</p>'+(r.avisos.length?'<p class="muted">'+r.avisos.map(esc).join('<br>')+'</p>':'');
+  html+='<button class="no-print" data-del="'+i+'">Remover componente</button></div>';
+  pmtas.push(r.pmta);
+ });
+ box.innerHTML=html||'<p class="muted">Nenhum componente no memorial.</p>';
+ box.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{if(!confirm('Remover este componente do memorial?'))return;projects[active]=read();projects[active].memorial.splice(Number(b.dataset.del),1);render()});
+ if(!pmtas.length){res.innerHTML='';return}
+ const pm=Math.min(...pmtas),placa=num('pmtaplaca')/10;
+ let s='<div class="memo resumo"><h3>Resultado do memorial</h3><p><b>PMTA calculada do equipamento (menor valor entre os componentes calculados):</b> '+fmt(pm,4)+' MPa = '+fmt(pm*10,2)+' bar = '+fmt(pm/0.0980665,2)+' kgf/cm²</p>';
+ if(Number.isFinite(placa))s+='<p>PMTA de placa: '+fmt(placa*10,2)+' bar. '+(pm<placa?'<span class="erro">PMTA calculada inferior à de placa: cabe ao PLH definir a PMTA e as providências.</span>':'<span class="ok">PMTA calculada não é inferior à de placa.</span>')+'</p>';
+ s+='<p class="muted"><b>Hipóteses:</b> espessura disponível = espessura medida − sobrespessura de corrosão a descontar; dimensões internas acrescidas dessa sobrespessura (condição corroída); tensões admissíveis e eficiências de junta conforme referências informadas; apenas componentes listados acima foram calculados — bocais, reforços de aberturas, superfícies estaiadas, espelhos, fornalhas e flanges exigem verificação própria no código aplicável.</p></div>';
+ res.innerHTML=s;
+}
+{const _render=render;render=function(){_render();if(!$('equip').value)$('equip').value='Caldeira';aplicaEquip();renderFotos();renderMemorial()}}
+aplicaEquip();
 </script></body></html>
